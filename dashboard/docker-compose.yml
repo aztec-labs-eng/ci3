@@ -10,6 +10,8 @@ services:
     image: rkapp
     restart: always
     env_file: /etc/rkapp.env
+    environment:
+      DASHBOARD_AUTH_MODE: proxy
     ports:
       - "127.0.0.1:8080:8080"
     command: gunicorn -w 50 -b 0.0.0.0:8080 rk:app
