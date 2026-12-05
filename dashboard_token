@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Sign in once with dashboard_token login. Then dashboard_token prints the ID token.
+# For curl, use dashboard_token header | curl -q -fsS --header @- https://ci.example.com/log
+# Configure CI_DASHBOARD_OAUTH_CLIENT_ID and CI_DASHBOARD_OAUTH_CLIENT_SECRET for a
+# device-flow client. CI_DASHBOARD_OAUTH_DEVICE_URL and CI_DASHBOARD_OAUTH_TOKEN_URL
+# can override Google's endpoints. In the dashboard's OAuth2 Proxy settings, set
+# OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS=true
+# and OAUTH2_PROXY_EXTRA_JWT_ISSUERS=<issuer>=<device client ID>. Keep the browser Workspace policy.
+set +x
+set -euo pipefail
+umask 077
+
+client_id=${CI_DASHBOARD_OAUTH_CLIENT_ID:-}
+client_secret=${CI_DASHBOARD_OAUTH_CLIENT_SECRET:-}
+device_url=${CI_DASHBOARD_OAUTH_DEVICE_URL:-https://oauth2.googleapis.com/device/code}
+token_url=${CI_DASHBOARD_OAUTH_TOKEN_URL:-https://oauth2.googleapis.com/token}
+cache=${XDG_CONFIG_HOME:-$HOME/.config}/ci3/dashboard_token.json
+
+fail() {
+  printf 'dashboard_token: %s\n' "$1" >&2
+  exit 1
+}
+
+if [ "$#" -gt 1 ]; then
+  fail 'Usage: dashboard_token [login|header]'
+fi
+[ -n "$client_id" ] || fail 'Set CI_DASHBOARD_OAUTH_CLIENT_ID to the device-flow client ID.'
+
+post_form() {
+  local url=$1
+  shift
+  # Form values go to curl over stdin, including client secrets and refresh tokens.
+  printf '%s\0' "$@" |
+    jq -sRj 'split("\u0000") | map(select(length > 0) |
+      index("=") as $i | .[:$i] + "=" + (.[$i + 1:] | @uri)) | join("&")' |
+    curl -q -sS --max-time 30 -H 'Content-Type: application/x-www-form-urlencoded' \
+      --data-binary @- "$url"
+}
+
+read_id_token() {
+  jq -er '.id_token | strings | select(test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"))'
+}
+
+save_tokens() {
+  local response=$1 previous_refresh=${2:-} state_file id_token refresh_token
+  id_token=$(read_id_token <<<"$response" 2>/dev/null) || return 1
+  refresh_token=$(jq -r '.refresh_token | strings' <<<"$response") || return 1
+  refresh_token=${refresh_token:-$previous_refresh}
+  mkdir -p "$(dirname "$cache")" || return 1
+  state_file=$(mktemp "$cache.XXXXXX") || return 1
+  # Write to a private temporary file and replace the cache atomically.
+  if printf '%s\0' "$client_id" "$token_url" "$id_token" "$refresh_token" |
+    jq -Rs 'split("\u0000") | {
+      client_id: .[0], token_url: .[1], id_token: .[2], refresh_token: .[3]
+    }' > "$state_file" &&
+    mv -f "$state_file" "$cache"; then
+    return 0
+  fi
+  rm -f "$state_file"
+  return 1
+}
+
+token_expiry() {
+  jq -eRr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/")
+    | . + ("=" * ((4 - (length % 4)) % 4)) | @base64d | fromjson | .exp | numbers | floor'
+}
+
+current_token() {
+  local state id_token expiry refresh_token response
+  state=$(jq -e --arg client "$client_id" --arg url "$token_url" \
+    'select(.client_id == $client and .token_url == $url)' "$cache" 2>/dev/null) || return 1
+  id_token=$(read_id_token <<<"$state") || return 1
+  if expiry=$(token_expiry <<<"$id_token" 2>/dev/null) &&
+    [ "$expiry" -gt "$(($(date +%s) + 60))" ]; then
+    printf '%s\n' "$id_token"
+    return
+  fi
+
+  refresh_token=$(jq -er '.refresh_token | strings | select(length > 0)' <<<"$state") || return 1
+  response=$(post_form "$token_url" "client_id=$client_id" "client_secret=$client_secret" \
+    'grant_type=refresh_token' "refresh_token=$refresh_token") || return 1
+  save_tokens "$response" "$refresh_token" || return 1
+  read_id_token <<<"$response"
+}
+
+login() {
+  local response device_code user_code verification_url interval expires deadline
+  response=$(post_form "$device_url" "client_id=$client_id" 'scope=openid email') ||
+    fail 'Could not request a sign-in code.'
+  device_code=$(jq -er '.device_code | strings | select(length > 0)' <<<"$response") ||
+    fail 'The provider did not issue a sign-in code.'
+  user_code=$(jq -er '.user_code | strings | select(length > 0)' <<<"$response") ||
+    fail 'The provider did not issue a user code.'
+  verification_url=$(jq -er '(.verification_uri // .verification_url) | strings |
+    select(startswith("https://"))' <<<"$response") || fail 'The provider did not issue an HTTPS sign-in URL.'
+  interval=$(jq -er '(.interval // 5) | numbers | floor | select(. > 0)' <<<"$response") ||
+    fail 'Invalid sign-in polling interval.'
+  expires=$(jq -er '.expires_in | numbers | floor | select(. > 0)' <<<"$response") ||
+    fail 'Invalid sign-in expiry.'
+
+  printf 'Open %s and enter code %s.\n' "$verification_url" "$user_code" >&2
+  deadline=$(($(date +%s) + expires))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep "$interval"
+    [ "$(date +%s)" -lt "$deadline" ] || break
+    response=$(post_form "$token_url" "client_id=$client_id" "client_secret=$client_secret" \
+      'grant_type=urn:ietf:params:oauth:grant-type:device_code' "device_code=$device_code") ||
+      fail 'Could not check sign-in status.'
+    case "$(jq -r '.error // empty' <<<"$response")" in
+      authorization_pending) ;;
+      slow_down) interval=$((interval + 5)) ;;
+      '')
+        save_tokens "$response" || fail 'Could not save the sign-in tokens.'
+        printf 'Signed in.\n' >&2
+        return
+        ;;
+      *) fail 'The provider refused the sign-in.' ;;
+    esac
+  done
+  fail 'Sign-in timed out.'
+}
+
+case "${1:-}" in
+  login) login ;;
+  ''|header)
+    token=$(current_token) || fail 'Run dashboard_token login to sign in.'
+    if [ "${1:-}" = header ]; then
+      printf 'Authorization: Bearer %s\n' "$token"
+    else
+      printf '%s\n' "$token"
+    fi
+    ;;
+  *) fail 'Usage: dashboard_token [login|header]' ;;
+esac
