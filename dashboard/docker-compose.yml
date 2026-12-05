@@ -24,6 +24,8 @@ services:
     restart: always
     depends_on: [rkapp]
     env_file: /etc/oauth2-proxy.env
+    environment:
+      OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK: "false"
     command:
       - --http-address=0.0.0.0:4180
       - --upstream=http://rkapp:8080/
