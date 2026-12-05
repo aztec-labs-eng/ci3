@@ -2,8 +2,8 @@
 #
 # Only Caddy publishes public ports.
 # The app is also published on host loopback for deploy.sh's health check.
-# Settings come from /etc/rkapp.env, which deploy.sh writes from the ci-dashboard/env
-# secret. AWS access is the instance role's (read-only), via the metadata service.
+# deploy.sh writes both env files from the ci-dashboard/env secret.
+# AWS access is the instance role's (read-only), via the metadata service.
 services:
   rkapp:
     build: .
