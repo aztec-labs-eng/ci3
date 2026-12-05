@@ -27,6 +27,7 @@ services:
     command:
       - --http-address=0.0.0.0:4180
       - --upstream=http://rkapp:8080/
+      - --upstream-timeout=3600s
       - --skip-provider-button=true
 
   caddy:
