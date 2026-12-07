@@ -115,6 +115,13 @@ def verify_password(username, password):
             pass
     return None
 
+
+@app.get('/_auth/basic')
+@auth.login_required
+def check_basic_auth():
+    return '', 204
+
+
 _github_status_cache = {"status": None, "ts": 0}
 _github_status_lock = threading.Lock()
 
