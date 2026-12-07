@@ -37,7 +37,7 @@ env=\$(aws secretsmanager get-secret-value --region us-east-2 --secret-id ci-das
   --query SecretString --output text)
 (
   umask 077
-  printf '%s\n' "\$env" | awk '/^OAUTH2_PROXY_/' > /etc/oauth2-proxy.env.new
+  printf '%s\n' "\$env" | awk '/^OAUTH2_PROXY_/ && !/^OAUTH2_PROXY_HTPASSWD_ENTRY=/' > /etc/oauth2-proxy.env.new
   printf '%s\n' "\$env" | awk '!/^OAUTH2_PROXY_/' > /etc/rkapp.env.new
 )
 for key in CLIENT_ID CLIENT_SECRET COOKIE_SECRET REDIRECT_URL; do
@@ -50,7 +50,11 @@ mv /etc/rkapp.env.new /etc/rkapp.env
 mv /etc/oauth2-proxy.env.new /etc/oauth2-proxy.env
 
 cd \$dir/dashboard
-docker compose up -d --build --remove-orphans
+docker compose build rkapp
+docker compose up -d --no-deps oauth2-proxy
+# Load the new Caddy routes before Flask starts trusting the proxy.
+docker compose up -d --no-deps --force-recreate caddy
+docker compose up -d --no-build --remove-orphans rkapp
 
 http_status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "\$@"; }
 # Caddy obtains its certificate on first boot, so https can lag the app.

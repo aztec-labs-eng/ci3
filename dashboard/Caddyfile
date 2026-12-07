@@ -3,13 +3,35 @@
 	admin off
 }
 
+(dashboard_transport) {
+	# Long timeouts: the dashboard streams/long-polls live logs.
+	transport http {
+		read_timeout 3600s
+		write_timeout 3600s
+	}
+}
+
 ci.aztec-labs.com {
 	encode zstd gzip
-	# Long timeouts: the dashboard streams/long-polls live logs.
-	reverse_proxy oauth2-proxy:4180 {
-		transport http {
-			read_timeout 3600s
-			write_timeout 3600s
+
+	handle /_auth/basic {
+		respond 404
+	}
+
+	@basic header_regexp Authorization (?i)^Basic[[:blank:]]+
+	handle @basic {
+		forward_auth rkapp:8080 {
+			uri /_auth/basic
+		}
+		reverse_proxy rkapp:8080 {
+			header_up -Authorization
+			import dashboard_transport
+		}
+	}
+
+	handle {
+		reverse_proxy oauth2-proxy:4180 {
+			import dashboard_transport
 		}
 	}
 }
