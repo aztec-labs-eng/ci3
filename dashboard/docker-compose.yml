@@ -1,15 +1,17 @@
 # The CI dashboard behind Caddy (TLS), on the ci-dashboard host. deploy.sh rolls it out.
 #
-# Both services sit on the default bridge network; only Caddy publishes public ports.
+# Only Caddy publishes public ports.
 # The app is also published on host loopback for deploy.sh's health check.
-# Settings come from /etc/rkapp.env, which deploy.sh writes from the ci-dashboard/env
-# secret. AWS access is the instance role's (read-only), via the metadata service.
+# deploy.sh writes both env files from the ci-dashboard/env secret.
+# AWS access is the instance role's (read-only), via the metadata service.
 services:
   rkapp:
     build: .
     image: rkapp
     restart: always
     env_file: /etc/rkapp.env
+    environment:
+      DASHBOARD_AUTH_MODE: proxy
     ports:
       - "127.0.0.1:8080:8080"
     command: gunicorn -w 50 -b 0.0.0.0:8080 rk:app
@@ -17,10 +19,23 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
 
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    restart: always
+    depends_on: [rkapp]
+    env_file: /etc/oauth2-proxy.env
+    environment:
+      OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK: "false"
+    command:
+      - --http-address=0.0.0.0:4180
+      - --upstream=http://rkapp:8080/
+      - --upstream-timeout=3600s
+      - --skip-provider-button=true
+
   caddy:
     image: caddy:2-alpine
     restart: always
-    depends_on: [rkapp]
+    depends_on: [oauth2-proxy]
     ports:
       - "80:80"
       - "443:443"

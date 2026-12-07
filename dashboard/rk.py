@@ -33,7 +33,9 @@ Compress(app)
 auth = HTTPBasicAuth()
 
 def require_auth(f):
-    """Requires basic auth. With no DASHBOARD_PASSWORD set, every request is refused."""
+    """Require Basic Auth for direct dashboard deployments."""
+    if os.getenv('DASHBOARD_AUTH_MODE') == 'proxy':
+        return f
     return auth.login_required(f)
 
 

@@ -3,10 +3,8 @@
 #
 #   ./deploy.sh [commit]    commit of aztec-labs-eng/ci3 to deploy (default: main)
 #
-# The host clones public ci3 at that exact commit and builds from it, so what runs is
-# what is in the repo. It writes /etc/rkapp.env (mode 600) from the ci-dashboard/env
-# secret, brings the compose stack up, and fails unless the app answers on loopback
-# and through Caddy over https.
+# The host builds ci3 at that exact commit and writes both service env files (mode 600)
+# from ci-dashboard/env. Deployment checks the app on loopback and login through Caddy.
 set -euo pipefail
 
 REPO=https://github.com/aztec-labs-eng/ci3
@@ -37,18 +35,28 @@ git -C \$dir checkout --quiet --force --detach $sha
 # Captured first: the snap aws CLI leaves the file empty when redirected straight into /etc.
 env=\$(aws secretsmanager get-secret-value --region us-east-2 --secret-id ci-dashboard/env \
   --query SecretString --output text)
-(umask 077; printf '%s\n' "\$env" > /etc/rkapp.env.new)
-grep -q '^DASHBOARD_PASSWORD=.' /etc/rkapp.env.new || { echo "ERROR: ci-dashboard/env has no DASHBOARD_PASSWORD." >&2; exit 1; }
+(
+  umask 077
+  printf '%s\n' "\$env" | awk '/^OAUTH2_PROXY_/' > /etc/oauth2-proxy.env.new
+  printf '%s\n' "\$env" | awk '!/^OAUTH2_PROXY_/' > /etc/rkapp.env.new
+)
+for key in CLIENT_ID CLIENT_SECRET COOKIE_SECRET REDIRECT_URL; do
+  grep -q "^OAUTH2_PROXY_\$key=." /etc/oauth2-proxy.env.new || {
+    echo "ERROR: ci-dashboard/env has no OAUTH2_PROXY_\$key." >&2
+    exit 1
+  }
+done
 mv /etc/rkapp.env.new /etc/rkapp.env
+mv /etc/oauth2-proxy.env.new /etc/oauth2-proxy.env
 
 cd \$dir/dashboard
 docker compose up -d --build --remove-orphans
 
-# 401 is healthy: every route requires the password.
-up() { [ "\$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "\$@" || true)" = 401 ]; }
+http_status() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "\$@"; }
 # Caddy obtains its certificate on first boot, so https can lag the app.
 for _ in \$(seq 60); do
-  if up http://127.0.0.1:8080/ && up --resolve ci.aztec-labs.com:443:127.0.0.1 https://ci.aztec-labs.com/; then
+  if [ "\$(http_status http://127.0.0.1:8080/)" = 200 ] &&
+     [ "\$(http_status --resolve ci.aztec-labs.com:443:127.0.0.1 https://ci.aztec-labs.com/)" = 302 ]; then
     echo "Dashboard up at https://ci.aztec-labs.com (ci3 $sha)"
     exit 0
   fi
