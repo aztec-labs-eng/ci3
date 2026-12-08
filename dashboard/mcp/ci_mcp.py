@@ -3,7 +3,7 @@
 Install with: python -m pip install fastmcp==4.2.7 boto3 redis
 Set CI_MCP_GOOGLE_CLIENT_ID and CI_MCP_GOOGLE_CLIENT_SECRET from a Google
 Workspace Internal web OAuth app, plus comma-separated CI_MCP_GOOGLE_SUBJECTS
-(Google account sub claims) and CI_MCP_LOG_IDS (approved dashboard log IDs).
+(Google account sub claims).
 
 For local fixtures, set CI_MCP_LOG_DIR to a trusted directory with logs at
 <first four characters of log ID>/<log ID>.log.gz. Run python -m dashboard.mcp.ci_mcp.
@@ -15,16 +15,19 @@ on the dashboard origin with the existing Google web app. Set CI_MCP_SIGNING_KEY
 to a unique high-entropy secret and CI_MCP_CLIENT_REDIRECT_URIS to the
 comma-separated callback URLs or loopback patterns allowed for MCP clients.
 Deployment inherits the dashboard's Redis and S3 log settings.
+Call read_log with a dashboard log ID. Pass next_offset back as offset to
+read the next page. A null next_offset means the current end of the log.
 """
 
+from contextlib import closing
 import gzip
 import io
 import os
 from pathlib import Path
 import re
 import secrets
-import subprocess
 from threading import Lock
+from time import monotonic
 from typing import Annotated
 import zlib
 
@@ -41,12 +44,10 @@ import redis
 
 from dashboard.log_settings import S3_LOGS_BUCKET, S3_LOGS_REGION, log_object_key
 
-LOG_ID = re.compile(r"(?:[0-9a-f]{16}|[0-9]{13})")
-ANSI_ESCAPE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-REDACTOR = Path(__file__).resolve().parents[2] / "internal" / "redact"
-MAX_STORED_BYTES = 4 * 1024 * 1024
-MAX_LOG_BYTES = 16 * 1024 * 1024
-MAX_OUTPUT_BYTES = 24 * 1024
+LOG_ID = re.compile(r"(?:[0-9a-f]{16}|[0-9]{1,32})")
+PAGE_CHARS = 6 * 1024  # A page contains at most 24 KiB of UTF-8 text.
+REDIS_READ_BYTES = 128 * 1024
+PAGE_TIMEOUT_SECONDS = 15
 
 
 def required_setting(name):
@@ -61,6 +62,41 @@ def allowlist(name):
     if "" in values:
         raise SystemExit(f"Remove empty entries from {name}.")
     return values
+
+
+class RedisLog(io.RawIOBase):
+    """Read ranges from a single watched Redis value."""
+
+    def __init__(self, pipeline, key):
+        self.pipeline = pipeline
+        self.key = key
+        self.position = 0
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        data = self.pipeline.getrange(self.key, self.position, self.position + len(buffer) - 1)
+        buffer[:len(data)] = data
+        self.position += len(data)
+        return len(data)
+
+
+def read_page(stream, offset):
+    deadline = monotonic() + PAGE_TIMEOUT_SECONDS
+    with gzip.GzipFile(fileobj=stream) as gzip_stream:
+        with io.TextIOWrapper(gzip_stream, encoding="utf-8", errors="replace", newline="") as text:
+            remaining = offset
+            while remaining:
+                if monotonic() >= deadline:
+                    raise ToolError("Reading this log offset timed out.")
+                skipped = text.read(min(remaining, 64 * 1024))
+                if not skipped:
+                    break
+                remaining -= len(skipped)
+            page = text.read(PAGE_CHARS + 1)
+    next_offset = offset + PAGE_CHARS if len(page) > PAGE_CHARS else None
+    return {"text": page[:PAGE_CHARS], "next_offset": next_offset}
 
 
 def create_log_reader(*, public):
@@ -86,28 +122,35 @@ def create_log_reader(*, public):
             config=Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 1}),
         )
 
-    def read(log_id):
+    def read(log_id, offset):
         if cache is not None:
             try:
-                data = cache.getrange(log_id, 0, MAX_STORED_BYTES)
+                with cache.pipeline() as pipeline:
+                    pipeline.watch(log_id)
+                    with io.BufferedReader(RedisLog(pipeline, log_id), REDIS_READ_BYTES) as stream:
+                        # Test-cache values are plain log IDs. Log snapshots are gzip.
+                        if stream.peek(2).startswith(b"\x1f\x8b"):
+                            page = read_page(stream, offset)
+                            pipeline.multi()
+                            pipeline.execute()
+                            return page
+            except redis.exceptions.WatchError:
+                raise ToolError("The live log changed during this read. Retry the same offset.") from None
             except redis.exceptions.RedisError:
                 if root is None and archive is None:
                     raise ToolError("Log storage is unavailable.") from None
-            else:
-                if data:
-                    return data
 
         key = f"{log_id[:4]}/{log_id}.log.gz"
         if root is not None:
             path = (root / key).resolve()
             if path.is_relative_to(root) and path.is_file():
                 with path.open("rb") as stream:
-                    return stream.read(MAX_STORED_BYTES + 1)
+                    return read_page(stream, offset)
         if archive is not None:
             try:
                 response = archive.get_object(Bucket=bucket, Key=log_object_key(log_id))
-                with response["Body"] as stream:
-                    return stream.read(MAX_STORED_BYTES + 1)
+                with closing(response["Body"]) as stream:
+                    return read_page(stream, offset)
             except ClientError as error:
                 if error.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
                     raise
@@ -116,31 +159,8 @@ def create_log_reader(*, public):
     return read
 
 
-def render_tail(data, tail_lines):
-    if len(data) > MAX_STORED_BYTES:
-        raise ToolError("Log exceeds the stored size limit.")
-    if data.startswith(b"\x1f\x8b"):
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-            data = stream.read(MAX_LOG_BYTES + 1)
-    if len(data) > MAX_LOG_BYTES:
-        raise ToolError("Log exceeds the decompressed size limit.")
-
-    plain = ANSI_ESCAPE.sub(b"", data)
-    # Process masks before selecting the tail. A log can declare a mask earlier.
-    redacted = subprocess.run(
-        [REDACTOR], input=plain, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        check=True, timeout=5,
-    ).stdout
-    lines = redacted.removesuffix(b"\n").rsplit(b"\n", tail_lines)
-    tail = b"\n".join(lines[-tail_lines:])[-MAX_OUTPUT_BYTES:]
-    return tail.decode("utf-8", errors="replace")
-
-
 def create_server(base_url):
     subjects = allowlist("CI_MCP_GOOGLE_SUBJECTS")
-    log_ids = allowlist("CI_MCP_LOG_IDS")
-    if any(LOG_ID.fullmatch(log_id) is None for log_id in log_ids):
-        raise SystemExit("CI_MCP_LOG_IDS must contain CI run or job IDs.")
 
     public = base_url.startswith("https://")
     if public:
@@ -165,23 +185,23 @@ def create_server(base_url):
         jwt_signing_key=signing_key,
     )
     mcp = FastMCP("CI Dashboard Logs", auth=auth)
-    read_bytes = create_log_reader(public=public)
+    read_page_by_id = create_log_reader(public=public)
     read_slot = Lock()
 
     @mcp.tool(annotations={"readOnlyHint": True})
-    def read_log(log_id: str, tail_lines: Annotated[int, Field(ge=1, le=200)] = 50) -> str:
-        """Read the last lines of an approved CI log by its dashboard log ID."""
+    def read_log(log_id: str, offset: Annotated[int, Field(ge=0)] = 0) -> dict[str, str | int | None]:
+        """Read a CI log by dashboard ID. Pass next_offset to continue through the log."""
         token = get_access_token()
         if token is None or token.claims.get("sub") not in subjects:
             raise ToolError("Access denied.")
-        if log_id not in log_ids:
-            raise ToolError("Log not found.")
+        if LOG_ID.fullmatch(log_id) is None:
+            raise ToolError("Invalid log ID.")
         if not read_slot.acquire(blocking=False):
             raise ToolError("Another log read is in progress.")
         try:
-            return render_tail(read_bytes(log_id), tail_lines)
-        except (BotoCoreError, ClientError, OSError, EOFError, zlib.error, subprocess.SubprocessError):
-            raise ToolError("Could not read or redact the CI log.") from None
+            return read_page_by_id(log_id, offset)
+        except (BotoCoreError, ClientError, OSError, EOFError, zlib.error):
+            raise ToolError("Could not read the CI log.") from None
         finally:
             read_slot.release()
 

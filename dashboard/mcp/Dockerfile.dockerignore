@@ -3,5 +3,3 @@
 !dashboard/log_settings.py
 !dashboard/mcp/
 !dashboard/mcp/ci_mcp.py
-!internal/
-!internal/redact
