@@ -2,7 +2,7 @@
 #
 # Only Caddy publishes public ports.
 # The app is also published on host loopback for deploy.sh's health check.
-# deploy.sh writes both env files from the ci-dashboard/env secret.
+# deploy.sh writes each service env file from the ci-dashboard/env secret.
 # AWS access is the instance role's (read-only), via the metadata service.
 services:
   rkapp:
@@ -32,10 +32,38 @@ services:
       - --upstream-timeout=3600s
       - --skip-provider-button=true
 
+  ci-mcp:
+    profiles: [mcp]
+    build:
+      context: ..
+      dockerfile: dashboard/mcp/Dockerfile
+    restart: always
+    env_file: /etc/ci-mcp.env
+    networks: [mcp]
+    cpus: 0.5
+    mem_limit: 384m
+    memswap_limit: 384m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - mcp_oauth:/var/lib/ci-mcp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/.well-known/oauth-protected-resource/mcp', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   caddy:
     image: caddy:2-alpine
     restart: always
     depends_on: [oauth2-proxy]
+    networks: [default, mcp]
+    environment:
+      CI_MCP_ENABLED: "${CI_MCP_ENABLED:-0}"
     ports:
       - "80:80"
       - "443:443"
@@ -44,6 +72,10 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 
+networks:
+  mcp:
+
 volumes:
   caddy_data:
   caddy_config:
+  mcp_oauth:

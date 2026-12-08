@@ -18,6 +18,15 @@ ci.aztec-labs.com {
 		respond 404
 	}
 
+	@mcp {
+		path /mcp /auth/callback /authorize /consent /register /token /revoke
+		path /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /.well-known/openid-configuration
+		expression `{env.CI_MCP_ENABLED} == "1"`
+	}
+	handle @mcp {
+		reverse_proxy ci-mcp:8080
+	}
+
 	@basic header_regexp Authorization (?i)^Basic[[:blank:]]+
 	handle @basic {
 		forward_auth rkapp:8080 {

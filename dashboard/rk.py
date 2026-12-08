@@ -17,15 +17,14 @@ import uuid
 from ansi2html import Ansi2HTMLConverter
 from pathlib import Path
 
+from log_settings import S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, log_object_key
+
 # Import core rendering logic
 from rk_core import (
     YELLOW, BLUE, GREEN, RED, PURPLE, BOLD, RESET,
     LINK_OPEN, hyperlink, r, get_section_data, get_list_as_string
 )
-S3_LOGS_BUCKET = os.getenv('S3_LOGS_BUCKET', 'aztec-ci-artifacts')
-S3_LOGS_PREFIX = os.getenv('S3_LOGS_PREFIX', 'logs')
-
-_s3 = boto3.client('s3', region_name='us-east-2', config=Config(connect_timeout=10, read_timeout=60, retries={'max_attempts': 3}))
+_s3 = boto3.client('s3', region_name=S3_LOGS_REGION, config=Config(connect_timeout=10, read_timeout=60, retries={'max_attempts': 3}))
 DASHBOARD_PASSWORD = os.getenv('DASHBOARD_PASSWORD', '')
 
 app = Flask(__name__)
@@ -42,8 +41,7 @@ def require_auth(f):
 def read_from_s3(key):
     """Read log from S3 (fallback when Redis and disk both miss)."""
     try:
-        prefix = key[:4]
-        s3_key = f"{S3_LOGS_PREFIX}/{prefix}/{key}.log.gz"
+        s3_key = log_object_key(key)
         obj = _s3.get_object(Bucket=S3_LOGS_BUCKET, Key=s3_key)
         return gzip.decompress(obj['Body'].read()).decode('utf-8', errors='replace')
     except ClientError as e:
