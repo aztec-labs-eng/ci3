@@ -1,5 +1,5 @@
 **
 !dashboard/
-!dashboard/log_settings.py
+!dashboard/log_store.py
 !dashboard/mcp/
 !dashboard/mcp/ci_mcp.py

@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir fastmcp==4.2.7 boto3 redis \
 
 ENV FASTMCP_HOME=/var/lib/ci-mcp FASTMCP_CHECK_FOR_UPDATES=off PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
-COPY dashboard/log_settings.py dashboard/log_settings.py
+COPY dashboard/log_store.py dashboard/log_store.py
 COPY dashboard/mcp/ci_mcp.py dashboard/mcp/ci_mcp.py
 USER 10001:10001
 CMD ["python", "-m", "dashboard.mcp.ci_mcp"]

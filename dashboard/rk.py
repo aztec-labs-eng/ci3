@@ -6,6 +6,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 import gzip
 import hmac
+import io
 import json
 import os
 import re
@@ -17,7 +18,9 @@ import uuid
 from ansi2html import Ansi2HTMLConverter
 from pathlib import Path
 
-from log_settings import S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, log_object_key
+from log_store import (
+    GZIP_MAGIC, S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, open_log_text, read_stored_log,
+)
 
 # Import core rendering logic
 from rk_core import (
@@ -38,18 +41,35 @@ def require_auth(f):
     return auth.login_required(f)
 
 
-def read_from_s3(key):
-    """Read log from S3 (fallback when Redis and disk both miss)."""
+def read_cached_value(key, read_text):
     try:
-        s3_key = log_object_key(key)
-        obj = _s3.get_object(Bucket=S3_LOGS_BUCKET, Key=s3_key)
-        return gzip.decompress(obj['Body'].read()).decode('utf-8', errors='replace')
-    except ClientError as e:
-        if e.response['Error']['Code'] != 'NoSuchKey':
-            print(f"S3 error reading {key}: {e}")
-    except Exception as e:
-        print(f"Error reading from S3: {e}")
-    return None
+        value = r.get(key)
+    except Exception:
+        return None
+    if not isinstance(value, bytes):
+        return value
+    try:
+        if value.startswith(GZIP_MAGIC):
+            with open_log_text(io.BytesIO(value), errors="strict") as log:
+                return read_text(log)
+        return value.decode()
+    except Exception:
+        return "Failed to decompress"
+
+
+def read_log_value(key):
+    try:
+        return read_stored_log(
+            key,
+            read_cached=read_cached_value,
+            read_text=lambda log: log.read(),
+            archive=_s3,
+            bucket=S3_LOGS_BUCKET,
+        )
+    except Exception as error:
+        print(f"Error reading log {key} from S3: {error}")
+        return None
+
 
 def read_breakdown_from_s3(runtime, flow_name, sha):
     """Read benchmark breakdown from S3."""
@@ -517,23 +537,9 @@ def get_value(key):
     if raw_text:
         key = key[:-4]  # Remove .txt extension
 
-    try:
-        value = r.get(key)
-    except Exception:
-        value = None
-    if value is None:
-        value = read_from_s3(key)
+    value = read_log_value(key)
     if value is None:
         value = "Key not found"
-    elif isinstance(value, bytes):
-        # Redis returns raw bytes — decompress if gzip.
-        try:
-            if value.startswith(b"\x1f\x8b"):
-                value = gzip.decompress(value).decode()
-            else:
-                value = value.decode()
-        except Exception:
-            value = "Failed to decompress"
 
     # Return raw text if .txt extension was used
     if raw_text:

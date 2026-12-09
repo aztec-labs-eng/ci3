@@ -19,8 +19,6 @@ Call read_log with a dashboard log ID. Pass next_offset back as offset to
 read the next page. A null next_offset means the current end of the log.
 """
 
-from contextlib import closing
-import gzip
 import io
 import os
 from pathlib import Path
@@ -42,7 +40,9 @@ from key_value.aio.stores.memory import MemoryStore
 from pydantic import Field
 import redis
 
-from dashboard.log_settings import S3_LOGS_BUCKET, S3_LOGS_REGION, log_object_key
+from dashboard.log_store import (
+    GZIP_MAGIC, S3_LOGS_BUCKET, S3_LOGS_REGION, open_log_text, read_stored_log,
+)
 
 LOG_ID = re.compile(r"(?:[0-9a-f]{16}|[0-9]{1,32})")
 PAGE_CHARS = 6 * 1024  # A page contains at most 24 KiB of UTF-8 text.
@@ -82,19 +82,17 @@ class RedisLog(io.RawIOBase):
         return len(data)
 
 
-def read_page(stream, offset):
+def read_page(log, offset):
     deadline = monotonic() + PAGE_TIMEOUT_SECONDS
-    with gzip.GzipFile(fileobj=stream) as gzip_stream:
-        with io.TextIOWrapper(gzip_stream, encoding="utf-8", errors="replace", newline="") as text:
-            remaining = offset
-            while remaining:
-                if monotonic() >= deadline:
-                    raise ToolError("Reading this log offset timed out.")
-                skipped = text.read(min(remaining, 64 * 1024))
-                if not skipped:
-                    break
-                remaining -= len(skipped)
-            page = text.read(PAGE_CHARS + 1)
+    remaining = offset
+    while remaining:
+        if monotonic() >= deadline:
+            raise ToolError("Reading this log offset timed out.")
+        skipped = log.read(min(remaining, 64 * 1024))
+        if not skipped:
+            break
+        remaining -= len(skipped)
+    page = log.read(PAGE_CHARS + 1)
     next_offset = offset + PAGE_CHARS if len(page) > PAGE_CHARS else None
     return {"text": page[:PAGE_CHARS], "next_offset": next_offset}
 
@@ -122,39 +120,40 @@ def create_log_reader(*, public):
             config=Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 1}),
         )
 
-    def read(log_id, offset):
-        if cache is not None:
-            try:
-                with cache.pipeline() as pipeline:
-                    pipeline.watch(log_id)
-                    with io.BufferedReader(RedisLog(pipeline, log_id), REDIS_READ_BYTES) as stream:
-                        # Test-cache values are plain log IDs. Log snapshots are gzip.
-                        if stream.peek(2).startswith(b"\x1f\x8b"):
-                            page = read_page(stream, offset)
-                            pipeline.multi()
-                            pipeline.execute()
-                            return page
-            except redis.exceptions.WatchError:
-                raise ToolError("The live log changed during this read. Retry the same offset.") from None
-            except redis.exceptions.RedisError:
-                if root is None and archive is None:
-                    raise ToolError("Log storage is unavailable.") from None
+    def read_cached(log_id, read_text):
+        if cache is None:
+            return None
+        try:
+            with cache.pipeline() as pipeline:
+                pipeline.watch(log_id)
+                with io.BufferedReader(RedisLog(pipeline, log_id), REDIS_READ_BYTES) as stream:
+                    # Test-cache values are plain log IDs. Log snapshots are gzip.
+                    if not stream.peek(2).startswith(GZIP_MAGIC):
+                        return None
+                    with open_log_text(stream) as log:
+                        page = read_text(log)
+                    pipeline.multi()
+                    pipeline.execute()
+                    return page
+        except redis.exceptions.WatchError:
+            raise ToolError("The live log changed during this read. Retry the same offset.") from None
+        except redis.exceptions.RedisError:
+            if root is None and archive is None:
+                raise ToolError("Log storage is unavailable.") from None
+            return None
 
-        key = f"{log_id[:4]}/{log_id}.log.gz"
-        if root is not None:
-            path = (root / key).resolve()
-            if path.is_relative_to(root) and path.is_file():
-                with path.open("rb") as stream:
-                    return read_page(stream, offset)
-        if archive is not None:
-            try:
-                response = archive.get_object(Bucket=bucket, Key=log_object_key(log_id))
-                with closing(response["Body"]) as stream:
-                    return read_page(stream, offset)
-            except ClientError as error:
-                if error.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
-                    raise
-        raise ToolError("Log not found.")
+    def read(log_id, offset):
+        page = read_stored_log(
+            log_id,
+            read_cached=read_cached,
+            read_text=lambda log: read_page(log, offset),
+            archive=archive,
+            bucket=bucket,
+            directory=root,
+        )
+        if page is None:
+            raise ToolError("Log not found.")
+        return page
 
     return read
 
