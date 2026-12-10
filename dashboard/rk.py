@@ -1,11 +1,13 @@
 from flask import Flask, abort, render_template_string, request, Response, redirect
 from flask_compress import Compress
 from flask_httpauth import HTTPBasicAuth
+from functools import partial
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 import gzip
 import hmac
+import io
 import json
 import os
 import re
@@ -17,15 +19,16 @@ import uuid
 from ansi2html import Ansi2HTMLConverter
 from pathlib import Path
 
+from log_store import (
+    GZIP_MAGIC, LOG_ID, S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, open_log_text, read_stored_log,
+)
+
 # Import core rendering logic
 from rk_core import (
     YELLOW, BLUE, GREEN, RED, PURPLE, BOLD, RESET,
     LINK_OPEN, hyperlink, r, get_section_data, get_list_as_string
 )
-S3_LOGS_BUCKET = os.getenv('S3_LOGS_BUCKET', 'aztec-ci-artifacts')
-S3_LOGS_PREFIX = os.getenv('S3_LOGS_PREFIX', 'logs')
-
-_s3 = boto3.client('s3', region_name='us-east-2', config=Config(connect_timeout=10, read_timeout=60, retries={'max_attempts': 3}))
+_s3 = boto3.client('s3', region_name=S3_LOGS_REGION, config=Config(connect_timeout=10, read_timeout=60, retries={'max_attempts': 3}))
 DASHBOARD_PASSWORD = os.getenv('DASHBOARD_PASSWORD', '')
 
 app = Flask(__name__)
@@ -39,19 +42,36 @@ def require_auth(f):
     return auth.login_required(f)
 
 
-def read_from_s3(key):
-    """Read log from S3 (fallback when Redis and disk both miss)."""
+def read_cached_value(key, read_text, *, gzip_only=False):
     try:
-        prefix = key[:4]
-        s3_key = f"{S3_LOGS_PREFIX}/{prefix}/{key}.log.gz"
-        obj = _s3.get_object(Bucket=S3_LOGS_BUCKET, Key=s3_key)
-        return gzip.decompress(obj['Body'].read()).decode('utf-8', errors='replace')
-    except ClientError as e:
-        if e.response['Error']['Code'] != 'NoSuchKey':
-            print(f"S3 error reading {key}: {e}")
-    except Exception as e:
-        print(f"Error reading from S3: {e}")
-    return None
+        value = r.get(key)
+    except Exception:
+        return None
+    if not isinstance(value, bytes):
+        return None if gzip_only else value
+    try:
+        if value.startswith(GZIP_MAGIC):
+            errors = "replace" if gzip_only else "strict"
+            with open_log_text(io.BytesIO(value), errors=errors) as log:
+                return read_text(log)
+        return None if gzip_only else value.decode()
+    except Exception:
+        return None if gzip_only else "Failed to decompress"
+
+
+def read_log_value(key, *, gzip_only=False):
+    try:
+        return read_stored_log(
+            key,
+            read_cached=partial(read_cached_value, gzip_only=gzip_only),
+            read_text=lambda log: log.read(),
+            archive=_s3,
+            bucket=S3_LOGS_BUCKET,
+        )
+    except Exception as error:
+        print(f"Error reading log {key} from S3: {error}")
+        return None
+
 
 def read_breakdown_from_s3(runtime, flow_name, sha):
     """Read benchmark breakdown from S3."""
@@ -511,6 +531,17 @@ def get_breakdown(runtime, flow_name, sha):
 import bench
 list_bench_dashboards = bench.register(app, require_auth, _s3, S3_LOGS_BUCKET)
 
+@app.get('/_network/log/<log_id>.txt')
+@require_auth
+def network_log(log_id):
+    if not LOG_ID.fullmatch(log_id):
+        abort(404)
+    value = read_log_value(log_id, gzip_only=True)
+    if value is None:
+        abort(404)
+    return Response(value, mimetype="text/plain")
+
+
 @app.route('/<key>')
 @require_auth
 def get_value(key):
@@ -519,23 +550,9 @@ def get_value(key):
     if raw_text:
         key = key[:-4]  # Remove .txt extension
 
-    try:
-        value = r.get(key)
-    except Exception:
-        value = None
-    if value is None:
-        value = read_from_s3(key)
+    value = read_log_value(key)
     if value is None:
         value = "Key not found"
-    elif isinstance(value, bytes):
-        # Redis returns raw bytes — decompress if gzip.
-        try:
-            if value.startswith(b"\x1f\x8b"):
-                value = gzip.decompress(value).decode()
-            else:
-                value = value.decode()
-        except Exception:
-            value = "Failed to decompress"
 
     # Return raw text if .txt extension was used
     if raw_text:

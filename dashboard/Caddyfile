@@ -14,8 +14,18 @@
 ci.aztec-labs.com {
 	encode zstd gzip
 
-	handle /_auth/basic {
+	@internal_paths path /_auth/basic /_network/log/*
+	handle @internal_paths {
 		respond 404
+	}
+
+	@mcp {
+		path /mcp /auth/callback /authorize /consent /register /token /revoke
+		path /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /.well-known/openid-configuration
+		expression `{env.CI_MCP_ENABLED} == "1"`
+	}
+	handle @mcp {
+		reverse_proxy ci-mcp:8080
 	}
 
 	@basic header_regexp Authorization (?i)^Basic[[:blank:]]+
@@ -34,4 +44,19 @@ ci.aztec-labs.com {
 			import dashboard_transport
 		}
 	}
+}
+
+# The dashboard security group also restricts TCP 8443 to the trusted host.
+https://ci.aztec-labs.com:8443 {
+	@log_read {
+		method GET
+		path_regexp ^/[A-Za-z0-9_-]+[.]txt$
+		remote_ip {$CI_LOGS_TRUSTED_IP:0.0.0.0}
+		expression `{env.CI_LOGS_TRUSTED_IP} != "0.0.0.0"`
+	}
+	handle @log_read {
+		rewrite * /_network/log{path}
+		reverse_proxy rkapp:8080
+	}
+	respond 404
 }
