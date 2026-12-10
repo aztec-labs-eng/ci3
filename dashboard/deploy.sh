@@ -62,7 +62,8 @@ export CI_LOGS_TRUSTED_IP
   if [ "$CI_MCP_ENABLED" = 1 ]; then
     awk '/^(REDIS_(HOST|PORT)|S3_LOGS_(BUCKET|PREFIX|REGION))=/' /etc/rkapp.env.new
     printf '%s\n' "$env" | awk '/^CI_MCP_/ && !/^CI_MCP_(BASE_URL|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET)=/'
-    sed -n -e 's/^OAUTH2_PROXY_CLIENT_ID=/CI_MCP_GOOGLE_CLIENT_ID=/p' \
+    sed -n -e '/^OAUTH2_PROXY_EMAIL_DOMAINS=/p' \
+      -e 's/^OAUTH2_PROXY_CLIENT_ID=/CI_MCP_GOOGLE_CLIENT_ID=/p' \
       -e 's/^OAUTH2_PROXY_CLIENT_SECRET=/CI_MCP_GOOGLE_CLIENT_SECRET=/p' /etc/oauth2-proxy.env.new
     printf 'CI_MCP_BASE_URL=https://%s\n' "$dashboard_host"
   fi > /etc/ci-mcp.env.new

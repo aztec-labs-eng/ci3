@@ -1,9 +1,9 @@
 """Run a Google-authenticated CI log MCP server.
 
 Install with: python -m pip install fastmcp==4.2.7 boto3 redis
-Set CI_MCP_GOOGLE_CLIENT_ID and CI_MCP_GOOGLE_CLIENT_SECRET from a Google
-Workspace Internal web OAuth app, plus comma-separated CI_MCP_GOOGLE_SUBJECTS
-(Google account sub claims).
+Set CI_MCP_GOOGLE_CLIENT_ID and CI_MCP_GOOGLE_CLIENT_SECRET from the Google
+Workspace web OAuth app. Set OAUTH2_PROXY_EMAIL_DOMAINS to the comma-separated
+Workspace domains for local development. Compose inherits the dashboard's list.
 
 For local fixtures, set CI_MCP_LOG_DIR to a trusted directory with logs at
 <first four characters of log ID>/<log ID>.log.gz. Run python -m dashboard.mcp.ci_mcp.
@@ -156,8 +156,24 @@ def create_log_reader(*, public):
     return read
 
 
+def allowed_workspace_user(token, domains):
+    if token is None:
+        return False
+    profile = token.claims.get("google_user_data")
+    if not isinstance(profile, dict) or profile.get("verified_email") is not True:
+        return False
+    email = profile.get("email")
+    hosted_domain = profile.get("hd")
+    if not isinstance(email, str) or not isinstance(hosted_domain, str):
+        return False
+    local_part, _, domain = email.rpartition("@")
+    return bool(local_part and domain.lower() in domains and hosted_domain.lower() in domains)
+
+
 def create_server(base_url):
-    subjects = allowlist("CI_MCP_GOOGLE_SUBJECTS")
+    domains = {domain.lower() for domain in allowlist("OAUTH2_PROXY_EMAIL_DOMAINS")}
+    if any("*" in domain for domain in domains):
+        raise SystemExit("OAUTH2_PROXY_EMAIL_DOMAINS must list explicit Workspace domains for MCP.")
 
     public = base_url.startswith("https://")
     if public:
@@ -176,6 +192,7 @@ def create_server(base_url):
         client_id=required_setting("CI_MCP_GOOGLE_CLIENT_ID"),
         client_secret=required_setting("CI_MCP_GOOGLE_CLIENT_SECRET"),
         base_url=base_url,
+        required_scopes=["openid", "email"],
         forward_resource=False,
         allowed_client_redirect_uris=redirects,
         client_storage=None if public else MemoryStore(),
@@ -188,8 +205,7 @@ def create_server(base_url):
     @mcp.tool(annotations={"readOnlyHint": True})
     def read_log(log_id: str, offset: Annotated[int, Field(ge=0)] = 0) -> dict[str, str | int | None]:
         """Read a CI log by dashboard ID. Pass next_offset to continue through the log."""
-        token = get_access_token()
-        if token is None or token.claims.get("sub") not in subjects:
+        if not allowed_workspace_user(get_access_token(), domains):
             raise ToolError("Access denied.")
         if LOG_ID.fullmatch(log_id) is None:
             raise ToolError("Invalid log ID.")
