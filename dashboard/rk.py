@@ -1,6 +1,7 @@
 from flask import Flask, abort, render_template_string, request, Response, redirect
 from flask_compress import Compress
 from flask_httpauth import HTTPBasicAuth
+from functools import partial
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
@@ -19,7 +20,7 @@ from ansi2html import Ansi2HTMLConverter
 from pathlib import Path
 
 from log_store import (
-    GZIP_MAGIC, S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, open_log_text, read_stored_log,
+    GZIP_MAGIC, LOG_ID, S3_LOGS_BUCKET, S3_LOGS_PREFIX, S3_LOGS_REGION, open_log_text, read_stored_log,
 )
 
 # Import core rendering logic
@@ -41,27 +42,28 @@ def require_auth(f):
     return auth.login_required(f)
 
 
-def read_cached_value(key, read_text):
+def read_cached_value(key, read_text, *, gzip_only=False):
     try:
         value = r.get(key)
     except Exception:
         return None
     if not isinstance(value, bytes):
-        return value
+        return None if gzip_only else value
     try:
         if value.startswith(GZIP_MAGIC):
-            with open_log_text(io.BytesIO(value), errors="strict") as log:
+            errors = "replace" if gzip_only else "strict"
+            with open_log_text(io.BytesIO(value), errors=errors) as log:
                 return read_text(log)
-        return value.decode()
+        return None if gzip_only else value.decode()
     except Exception:
-        return "Failed to decompress"
+        return None if gzip_only else "Failed to decompress"
 
 
-def read_log_value(key):
+def read_log_value(key, *, gzip_only=False):
     try:
         return read_stored_log(
             key,
-            read_cached=read_cached_value,
+            read_cached=partial(read_cached_value, gzip_only=gzip_only),
             read_text=lambda log: log.read(),
             archive=_s3,
             bucket=S3_LOGS_BUCKET,
@@ -528,6 +530,17 @@ def get_breakdown(runtime, flow_name, sha):
 
 import bench
 list_bench_dashboards = bench.register(app, require_auth, _s3, S3_LOGS_BUCKET)
+
+@app.get('/_network/log/<log_id>.txt')
+@require_auth
+def network_log(log_id):
+    if not LOG_ID.fullmatch(log_id):
+        abort(404)
+    value = read_log_value(log_id, gzip_only=True)
+    if value is None:
+        abort(404)
+    return Response(value, mimetype="text/plain")
+
 
 @app.route('/<key>')
 @require_auth

@@ -5,6 +5,8 @@
 #
 # The host builds ci3 at that exact commit and writes service env files (mode 600)
 # from ci-dashboard/env. Deployment checks the app on loopback and login through Caddy.
+# Set CI_LOGS_TRUSTED_IP in the same secret to enable the network-only log listener.
+# An environment override lets a local deploy test the listener before setting the secret.
 # Set CI_MCP_ENABLED=1 in the same secret to enable MCP. See mcp/ci_mcp.py for the other settings.
 set -euo pipefail
 
@@ -26,7 +28,7 @@ iid=$(aws ec2 describe-instances \
 
 echo "Deploying ci3 $sha to $iid..."
 {
-  printf 'REPO=%q\nsha=%q\n' "$REPO" "$sha"
+  printf 'REPO=%q\nsha=%q\ntrusted_logs_ip=%q\n' "$REPO" "$sha" "${CI_LOGS_TRUSTED_IP:-}"
   cat <<'REMOTE'
 set -euo pipefail
 export PATH=/snap/bin:$PATH
@@ -46,6 +48,13 @@ case "$CI_MCP_ENABLED" in
   *) echo "ERROR: CI_MCP_ENABLED must be 0 or 1." >&2; exit 1 ;;
 esac
 export CI_MCP_ENABLED
+CI_LOGS_TRUSTED_IP=${trusted_logs_ip:-$(printf '%s\n' "$env" | sed -n 's/^CI_LOGS_TRUSTED_IP=//p')}
+if [ -n "$CI_LOGS_TRUSTED_IP" ] &&
+   ! python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$CI_LOGS_TRUSTED_IP" 2>/dev/null; then
+  echo "ERROR: CI_LOGS_TRUSTED_IP must be a single IPv4 address." >&2
+  exit 1
+fi
+export CI_LOGS_TRUSTED_IP
 (
   umask 077
   printf '%s\n' "$env" | awk '/^OAUTH2_PROXY_/ && !/^OAUTH2_PROXY_HTPASSWD_ENTRY=/' > /etc/oauth2-proxy.env.new

@@ -22,7 +22,6 @@ read the next page. A null next_offset means the current end of the log.
 import io
 import os
 from pathlib import Path
-import re
 import secrets
 from threading import Lock
 from time import monotonic
@@ -41,10 +40,9 @@ from pydantic import Field
 import redis
 
 from dashboard.log_store import (
-    GZIP_MAGIC, S3_LOGS_BUCKET, S3_LOGS_REGION, open_log_text, read_stored_log,
+    GZIP_MAGIC, LOG_ID, S3_LOGS_BUCKET, S3_LOGS_REGION, open_log_text, read_stored_log,
 )
 
-LOG_ID = re.compile(r"(?:[0-9a-f]{16}|[0-9]{1,32})")
 PAGE_CHARS = 6 * 1024  # A page contains at most 24 KiB of UTF-8 text.
 REDIS_READ_BYTES = 128 * 1024
 PAGE_TIMEOUT_SECONDS = 15

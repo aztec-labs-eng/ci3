@@ -3,6 +3,7 @@
 from contextlib import closing
 import gzip
 import os
+import re
 
 from botocore.exceptions import ClientError
 
@@ -10,6 +11,7 @@ S3_LOGS_BUCKET = os.getenv("S3_LOGS_BUCKET", "aztec-ci-artifacts")
 S3_LOGS_PREFIX = os.getenv("S3_LOGS_PREFIX", "logs")
 S3_LOGS_REGION = os.getenv("S3_LOGS_REGION", "us-east-2")
 GZIP_MAGIC = b"\x1f\x8b"
+LOG_ID = re.compile(r"(?:[0-9a-f]{16}|[0-9]{1,32})")
 
 
 def log_file_path(log_id):

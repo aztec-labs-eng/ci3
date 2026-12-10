@@ -64,9 +64,11 @@ services:
     networks: [default, mcp]
     environment:
       CI_MCP_ENABLED: "${CI_MCP_ENABLED:-0}"
+      CI_LOGS_TRUSTED_IP: "${CI_LOGS_TRUSTED_IP:-0.0.0.0}"
     ports:
       - "80:80"
       - "443:443"
+      - "8443:8443/tcp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
