@@ -1,0 +1,5 @@
+[safe]
+	directory = /workspaces/aztec-node
+	directory = /root/aztec-node
+[advice]
+	detachedHead = false
