@@ -1,0 +1,66 @@
+# Build image version records: build-images/versions/<major>.<minor>.
+# A record has exactly five lines, in this order, and nothing else:
+#   BUILD_IMAGE=aztecprotocol/build:<version>@sha256:<64 hex>
+#   DEVBOX_IMAGE=aztecprotocol/devbox:<version>@sha256:<64 hex>
+#   SYSBOX_IMAGE=aztecprotocol/sysbox:<version>@sha256:<64 hex>
+#   AMI_AMD64=ami-<17 hex>
+#   AMI_ARM64=ami-<17 hex>
+# <version> is the file name. Records are parsed, never sourced or evaluated.
+#
+# Source this file. It defines:
+#   build_image_version_valid <version>  Succeeds if <version> is <major>.<minor>.
+#   build_image_version_gt <a> <b>       Succeeds if version <a> is higher than <b>. 3.10 is higher than 3.9.
+#   build_image_record_check <file>      Succeeds if <file> is a valid record. Otherwise prints one error to stderr.
+#   build_image_record_load <file>       Checks <file>, then sets BUILD_IMAGE, DEVBOX_IMAGE, SYSBOX_IMAGE,
+#                                        AMI_AMD64 and AMI_ARM64 in the caller's scope. Does not export them.
+
+function build_image_version_valid {
+  [[ $1 =~ ^[0-9]+\.[0-9]+$ ]]
+}
+
+function build_image_version_gt {
+  local a_major=$((10#${1%.*})) a_minor=$((10#${1#*.})) b_major=$((10#${2%.*})) b_minor=$((10#${2#*.}))
+  ((a_major > b_major || (a_major == b_major && a_minor > b_minor)))
+}
+
+function build_image_record_check {
+  local file=$1 version=${1##*/} lines i
+  if ! build_image_version_valid "$version"; then
+    echo "$file: file name is not <major>.<minor>." >&2
+    return 1
+  fi
+  if [ ! -f "$file" ]; then
+    echo "$file: no such version record." >&2
+    return 1
+  fi
+  mapfile -t lines < "$file"
+  if [ ${#lines[@]} -ne 5 ]; then
+    echo "$file: expected 5 lines, found ${#lines[@]}." >&2
+    return 1
+  fi
+  local v=${version//./\\.} hex64='[0-9a-f]{64}' ami='ami-[0-9a-f]{17}'
+  local patterns=(
+    "^BUILD_IMAGE=aztecprotocol/build:$v@sha256:$hex64$"
+    "^DEVBOX_IMAGE=aztecprotocol/devbox:$v@sha256:$hex64$"
+    "^SYSBOX_IMAGE=aztecprotocol/sysbox:$v@sha256:$hex64$"
+    "^AMI_AMD64=$ami$"
+    "^AMI_ARM64=$ami$"
+  )
+  for i in 0 1 2 3 4; do
+    if [[ ! ${lines[i]} =~ ${patterns[i]} ]]; then
+      echo "$file: line $((i + 1)) does not match ${patterns[i]}" >&2
+      return 1
+    fi
+  done
+}
+
+function build_image_record_load {
+  build_image_record_check "$1" || return 1
+  local lines
+  mapfile -t lines < "$1"
+  BUILD_IMAGE=${lines[0]#*=}
+  DEVBOX_IMAGE=${lines[1]#*=}
+  SYSBOX_IMAGE=${lines[2]#*=}
+  AMI_AMD64=${lines[3]#*=}
+  AMI_ARM64=${lines[4]#*=}
+}

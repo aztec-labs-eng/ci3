@@ -2,6 +2,8 @@
 set -eu
 
 cd $(dirname $0)
+source ../source
+workdir=/workspaces/$(basename "$root")
 hostname=$(hostname)
 
 # Define next hostname based on this hostname for nesting. devbox, devbox1, etc.
@@ -35,11 +37,11 @@ else
     -e SSH_CONNECTION=' ' \
     -e DOCKER_CONFIG=/home/aztec-dev/.docker-devbox \
     ${ID_ARGS:-} \
-    -w/workspaces/aztec-node \
-    -v$PWD/..:/workspaces/aztec-node \
+    -w$workdir \
+    -v"$root":$workdir \
     -vdevbox-home:/home/aztec-dev \
     -vdevbox-var-lib-docker:/var/lib/docker \
     -v$HOME/.ssh/id_rsa:/home/aztec-dev/.ssh/id_rsa:ro \
     --privileged \
-    aztecprotocol/devbox:3.2
+    $DEVBOX_IMAGE
 fi
