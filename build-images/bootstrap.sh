@@ -7,17 +7,27 @@
 #   build: builds build, devbox and sysbox from src/ for <arch> with the local Docker daemon, labelled with
 #          the ci3 commit. Needs no credentials and pushes nothing. The instance metadata service is blocked
 #          from the build's networks first, and a probe step proves it.
+#        build-images/bootstrap.sh push <version> <arch>
+#   push:  on a publish lease, builds <arch> and pushes each aztecprotocol/<target>:<version>-<arch> tag that
+#          does not exist yet. A tag that exists with the label of this commit is reused; other contents stop.
+#
+# The Docker Hub secret is a JSON object {"username": ..., "token": ...}. The token reaches docker login
+# only through a pipe, never an argument or a variable.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./source_record
 
+aws_region=us-east-2
+dockerhub_secret=ci3/build-images/dockerhub-token
+publish_role=ci3-build-images-publish-role
 revision_label=org.opencontainers.image.revision
+buildx="docker buildx"
 
 targets=(build devbox sysbox)
 metadata_ip=169.254.169.254
 
 function usage {
-  echo "Usage: $0 check <base commit> | build <arch>" >&2
+  echo "Usage: $0 check <base commit> | build <arch> | push <version> <arch>" >&2
   exit 1
 }
 
@@ -70,11 +80,80 @@ function build {
   done
 }
 
+function dockerhub_secret_field {
+  aws secretsmanager get-secret-value --region $aws_region --secret-id $dockerhub_secret \
+    --query SecretString --output text | jq -r ".$1"
+}
+
+# Runs a command with a new temporary DOCKER_CONFIG that is logged in to Docker Hub, then logs out and
+# deletes it. The command runs on the left of ||, where bash ignores errexit, so a function passed here
+# must return its own failures.
+function with_dockerhub_login {
+  local dir user code=0
+  dir=$(mktemp -d)
+  user=$(dockerhub_secret_field username)
+  if ! dockerhub_secret_field token | DOCKER_CONFIG=$dir docker login -u "$user" --password-stdin >/dev/null; then
+    rm -rf "$dir"
+    fail "docker login to Docker Hub failed."
+  fi
+  DOCKER_CONFIG=$dir "$@" || code=$?
+  DOCKER_CONFIG=$dir docker logout >/dev/null 2>&1 || true
+  rm -rf "$dir"
+  return $code
+}
+
+# The write-once rule for one tag. Prints "absent" or "reuse". Stops if the tag holds an image without the
+# revision label of <commit>, or if the registry cannot answer.
+function tag_state {
+  local ref=$1 commit=$2 out revisions
+  if ! out=$($buildx imagetools inspect "$ref" --raw 2>&1); then
+    if [[ $out == *"not found"* ]]; then
+      echo absent
+      return
+    fi
+    fail "registry error for $ref: $out"
+  fi
+  revisions=$($buildx imagetools inspect "$ref" --format '{{json .Image}}' |
+    jq -r --arg l "$revision_label" '[.. | objects | select(has("config")) | .config.Labels[$l] // "none"] | unique | join(" ")')
+  [ "$revisions" = "$commit" ] || fail "$ref exists with other contents (revision: ${revisions:-none}). Raise NEXT_VERSION."
+  echo reuse
+}
+
+function push_tags {
+  local tag=$1 target
+  for target in "${@:2}"; do docker push "aztecprotocol/$target:$tag" || return 1; done
+}
+
+function push {
+  local version=$1 arch=$2 commit target state missing=()
+  commit=$(git rev-parse HEAD)
+  aws sts get-caller-identity --region $aws_region --query Arn --output text |
+    grep -q ":assumed-role/$publish_role/" || fail "not running as the publish instance role $publish_role."
+  with_dockerhub_login true
+  for target in "${targets[@]}"; do
+    state=$(tag_state "aztecprotocol/$target:$version-$arch" "$commit") || exit 1
+    [ "$state" = reuse ] || missing+=("$target")
+  done
+  if [ ${#missing[@]} -eq 0 ]; then
+    echo "All $version-$arch tags exist with revision $commit."
+    return
+  fi
+  build "$arch"
+  for target in "${missing[@]}"; do
+    docker tag "$(local_ref "$target" "$arch")" "aztecprotocol/$target:$version-$arch"
+  done
+  with_dockerhub_login push_tags "$version-$arch" "${missing[@]}"
+}
+
 cmd=${1:-}
 case "$cmd" in
   build)
     [ $# -eq 2 ] && [[ $2 =~ ^(amd64|arm64)$ ]] || usage
     build "$2"
+    ;;
+  push)
+    [ $# -eq 3 ] && build_image_version_valid "$2" && [[ $3 =~ ^(amd64|arm64)$ ]] || usage
+    push "$2" "$3"
     ;;
   check)
     [ $# -eq 2 ] || usage
