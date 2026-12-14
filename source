@@ -8,7 +8,4 @@ source $ci3/internal/source_stdlib
 source $ci3/internal/source_redis
 source $ci3/internal/source_refname
 source $ci3/internal/source_cache
-
-export BUILD_IMAGE=aztecprotocol/build:3.2
-export DEVBOX_IMAGE=aztecprotocol/devbox:3.2
-export SYSBOX_IMAGE=aztecprotocol/sysbox:3.2
+source $ci3/internal/source_build_image

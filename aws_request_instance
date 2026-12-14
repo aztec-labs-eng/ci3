@@ -68,12 +68,35 @@ function spot_pools_c_for {
 }
 
 if [ "$arch" == "x86_64" ] || [ "$arch" == "amd64" ]; then
-  ami=${AMI:-$(cat ./aws/ami_id_amd64)}
+  ami_arch=x86_64 record_ami=${AMI_AMD64:-}
 elif [ "$arch" == "arm64" ]; then
-  ami=${AMI:-$(cat ./aws/ami_id_arm64)}
+  ami_arch=arm64 record_ami=${AMI_ARM64:-}
 else
   echo "Unsupported arch: $arch" >&2
   exit 1
+fi
+
+# An explicit AMI (only aws/ami_update.sh sets one) is used as given. A record AMI must pass these checks first.
+if [ -n "${AMI:-}" ]; then
+  ami=$AMI
+else
+  : ${BUILD_IMAGE_VERSION:?not set: source ci3/source first}
+  ami=${record_ami:?no record AMI for $arch: source ci3/source first}
+  read -r state image_arch tag < <(aws ec2 describe-images --owners self --image-ids "$ami" \
+    --query 'Images[0].[State, Architecture, Tags[?Key==`BuildImageVersion`] | [0].Value]' --output text 2>/dev/null) || true
+  if [ "${state:-None}" == "None" ]; then
+    echo "AMI $ami (version $BUILD_IMAGE_VERSION) is not found among the images owned by this account." >&2
+    exit 1
+  elif [ "$state" != "available" ]; then
+    echo "AMI $ami (version $BUILD_IMAGE_VERSION) is not available: its state is $state." >&2
+    exit 1
+  elif [ "$image_arch" != "$ami_arch" ]; then
+    echo "AMI $ami (version $BUILD_IMAGE_VERSION) has architecture $image_arch, not $ami_arch." >&2
+    exit 1
+  elif [ "$tag" != "$BUILD_IMAGE_VERSION" ]; then
+    echo "AMI $ami has tag BuildImageVersion=$tag, not $BUILD_IMAGE_VERSION." >&2
+    exit 1
+  fi
 fi
 
 # Build the fleet override set as space-separated "instanceType:priority" tokens.

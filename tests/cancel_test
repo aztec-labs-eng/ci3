@@ -24,6 +24,7 @@ git init -q "$tmp/repo"
 git -C "$tmp/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git -C "$tmp/repo" remote add origin "$tmp/origin.git"
 git -C "$tmp/repo" push -q origin HEAD:refs/heads/main
+cp "$script_dir/.build-image-version" "$tmp/repo/"
 
 # The stub aws: launches numbered instances, keeps SSM commands InProgress unless told otherwise, and
 # logs what it was asked to do. STUB_FLEET_DELAY and STUB_TERMINATE_DELAY slow those calls down. A
@@ -129,7 +130,7 @@ function run_case {
   : >"$state/calls"
   local ended
   ended=$(env -i PATH="$tmp/bin:$PATH" HOME="$tmp" REPO="$tmp/repo" STUB_STATE="$state" CI=1 CI_REDIS_AVAILABLE=0 \
-    GITHUB_REPOSITORY=test/repo GITHUB_TOKEN=test REF_NAME=test AWS_DEFAULT_REGION=us-east-2 \
+    GITHUB_REPOSITORY=test/repo GITHUB_TOKEN=test REF_NAME=test AWS_DEFAULT_REGION=us-east-2 AMI=ami-test \
     STUB_FLEET_DELAY="${STUB_FLEET_DELAY:-0}" STUB_TERMINATE_DELAY="${STUB_TERMINATE_DELAY:-0}" \
     python3 "$tmp/cancel.py" "$mode" "$ready" "$state/calls" "$@" 2>&1 || true)
   local terminated cancelled

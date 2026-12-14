@@ -187,7 +187,7 @@ function launch_template {
   local case=$1
   shift
   mkdir -p "$tmp/$case/state"
-  (cd "$tmp/repo" && env -i PATH="$tmp/lbin:$script_dir:$script_dir/internal:$PATH" HOME="$tmp" CASE="$tmp/$case" CI=1 CI_REDIS_AVAILABLE=0 "$@" \
+  (cd "$tmp/repo" && env -i PATH="$tmp/lbin:$script_dir:$script_dir/internal:$PATH" HOME="$tmp" CASE="$tmp/$case" CI=1 CI_REDIS_AVAILABLE=0 AMI=ami-test "$@" \
     "$script_dir/aws_request_instance" test 2 amd64 "$tmp/$case/state" >/dev/null 2>&1) || true
   cat "$tmp/$case/lt.json" 2>/dev/null
 }
