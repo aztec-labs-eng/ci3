@@ -32,6 +32,7 @@ aws $S3_BUILD_CACHE_AWS_PARAMS s3 mb s3://aztec-ci-artifacts > /dev/null
 
 # The repository being benchmarked.
 git init -q -b main "$WORK/repo"
+cp "$(dirname "$SCRIPT")/.build-image-version" "$WORK/repo/"
 git -C "$WORK/repo" remote add origin git@github.com:acme/widgets.git
 git -C "$WORK/repo" -c user.name=Ada -c user.email=a@x commit -q --allow-empty -m "feat: faster widgets (#7)"
 sha=$(git -C "$WORK/repo" rev-parse HEAD)

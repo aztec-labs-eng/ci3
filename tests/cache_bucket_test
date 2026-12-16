@@ -8,6 +8,7 @@ WORK=$(mktemp -d)
 container=release-cache-test-$$
 # ci3/source finds its root through git, so the commands run inside a repository, and stay there.
 git -C "$WORK" init -q
+cp "$CI3/.build-image-version" "$WORK/"
 git -C "$WORK" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m init
 export NO_CD=1
 

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: ci3/build-images/use <version>
+# Writes <version> to $root/.build-image-version if ci3 has a valid record for it. Changes nothing else.
+# Does not source ci3/source, which fails until .build-image-version is valid.
+set -eu
+NO_CD=1 source "$(dirname "${BASH_SOURCE[0]}")/../source_base"
+source "$ci3/build-images/source_record"
+
+if [ $# -ne 1 ]; then
+  echo "Usage: $0 <version>" >&2
+  exit 1
+fi
+if ! build_image_version_valid "$1"; then
+  echo "'$1' is not <major>.<minor>." >&2
+  exit 1
+fi
+build_image_record_check "$ci3/build-images/versions/$1" || exit 1
+echo "$1" > "$root/.build-image-version"

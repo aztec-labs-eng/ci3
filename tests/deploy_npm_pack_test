@@ -23,6 +23,7 @@ trap 'rm -rf "$work"' EXIT
 repo=$work/repo
 mkdir -p $repo/packages/foo
 git -C $repo init -q
+cp "$CI3/.build-image-version" $repo/
 git -C $repo remote add origin https://github.com/ExampleOrg/example-repo.git
 cat >$repo/packages/foo/package.json <<'EOF'
 {

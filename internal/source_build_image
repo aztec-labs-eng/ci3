@@ -1,0 +1,18 @@
+# The build images and AMIs of the version that the repository selects in .build-image-version, exported
+# from that version's record in build-images/versions/.
+source $ci3/build-images/source_record
+
+if [ ! -f "$root/.build-image-version" ]; then
+  echo "$root/.build-image-version does not exist. Select a version: ci3/build-images/use <version>" >&2
+  return 1
+fi
+BUILD_IMAGE_VERSION=$(<"$root/.build-image-version")
+if ! build_image_version_valid "$BUILD_IMAGE_VERSION"; then
+  echo "$root/.build-image-version: '$BUILD_IMAGE_VERSION' is not <major>.<minor>. Fix: ci3/build-images/use <version>" >&2
+  return 1
+fi
+if ! build_image_record_load "$ci3/build-images/versions/$BUILD_IMAGE_VERSION"; then
+  echo "$root/.build-image-version: version $BUILD_IMAGE_VERSION has no valid record in ci3. Fix: ci3/build-images/use <version>" >&2
+  return 1
+fi
+export BUILD_IMAGE_VERSION BUILD_IMAGE DEVBOX_IMAGE SYSBOX_IMAGE AMI_AMD64 AMI_ARM64
