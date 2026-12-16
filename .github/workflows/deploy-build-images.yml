@@ -1,0 +1,33 @@
+name: Deploy build images
+on: workflow_dispatch
+concurrency: deploy-build-images
+permissions: {}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: build-images
+    timeout-minutes: 300
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.BUILD_IMAGES_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+          role-duration-seconds: 18000
+      - run: ./build-images/bootstrap.sh deploy
+      # The runner is deleted after the run, so the record that deploy wrote goes to the run summary.
+      - name: Show the version record
+        run: |
+          version=$(cat build-images/NEXT_VERSION)
+          {
+            echo "### Build images $version"
+            echo
+            echo "To publish this version, add these lines as \`build-images/versions/$version\` in a ci3 PR."
+            echo
+            echo '```'
+            cat "build-images/versions/$version"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
