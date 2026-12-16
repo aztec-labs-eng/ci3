@@ -90,7 +90,13 @@ fi
 # images it).
 lease_json=""
 if [ "${NO_TERMINATE:-0}" -ne 1 ]; then
-  lease_json="\"UserData\": \"$(lease_user_data | base64 -w 0)\", \"MetadataOptions\": { \"InstanceMetadataTags\": \"enabled\" },"
+  metadata_json="\"InstanceMetadataTags\": \"enabled\""
+  # A build image publish lease runs the AWS CLI in the devbox, one network hop past the host. It needs IMDSv2
+  # with a hop limit of 2. Other leases keep the account defaults.
+  if [ "$CI3_INSTANCE_PROFILE_NAME" = ci3-build-images-publish-profile ]; then
+    metadata_json+=", \"HttpTokens\": \"required\", \"HttpPutResponseHopLimit\": 2"
+  fi
+  lease_json="\"UserData\": \"$(lease_user_data | base64 -w 0)\", \"MetadataOptions\": { $metadata_json },"
   if [ "${AWS_SHUTDOWN_TERMINATES:-1}" -eq 1 ]; then
     lease_json+=" \"InstanceInitiatedShutdownBehavior\": \"terminate\","
   fi
