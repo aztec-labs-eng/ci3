@@ -174,7 +174,20 @@ iid=$(cat "$state_dir/iid" | tr -d '\n\r' | xargs)
 export EC2_INSTANCE_TYPE=$(cat "$state_dir/instance_type" 2>/dev/null || echo "unknown")
 export EC2_SPOT=$(cat "$state_dir/spot" 2>/dev/null || echo "unknown")
 
-run_cmd="PARENT_LOG_ID=\$ci_log_id run 2>&1 | ci3/add_timestamps | DUP=1 ci3/cache_log 'CI run' \$ci_log_id"
+# Where ci3 sits inside the checkout. The commit's tree decides: a consumer pins ci3 as a
+# submodule (a gitlink at ci3); the ci3 repository has no such entry and carries its own entry
+# scripts at its root. Anything else keeps the consumer layout.
+if [ "$(git ls-tree "$current_commit" ci3 | cut -d' ' -f1)" != 160000 ] &&
+  git cat-file -e "$current_commit:source" 2>/dev/null &&
+  git cat-file -e "$current_commit:bootstrap_ec2" 2>/dev/null; then
+  ci3_dir=.
+  ci3_init=:
+else
+  ci3_dir=ci3
+  ci3_init="git submodule update --init --depth 1 ci3"
+fi
+
+run_cmd="PARENT_LOG_ID=\$ci_log_id run 2>&1 | $ci3_dir/add_timestamps | DUP=1 $ci3_dir/cache_log 'CI run' \$ci_log_id"
 
 # --- Container script ---
 # This runs inside the devbox Docker container.
@@ -199,7 +212,7 @@ container_script=$(
   git checkout -b \$REF_NAME
   # ci3 is a submodule and the shallow fetch above does not bring it: init it before
   # anything sources it.
-  git submodule update --init --depth 1 ci3
+  $ci3_init
   # The repository's own post-checkout step, such as applying a patch to the tree, runs before
   # ci3/source derives COMMIT_HASH from HEAD. Its output is replayed in run:
   # ci3/internal/ssm_send_command shows only stderr, and only on failure.
@@ -207,10 +220,10 @@ container_script=$(
   if [ -x .github/ci3_post_checkout.sh ]; then
     post_checkout_log=\$(.github/ci3_post_checkout.sh)
   fi
-  source ci3/source
+  source $ci3_dir/source
   # A private cache this instance cannot reach means the wrong instance profile: fail now, not after a
   # build that cached nothing.
-  cache_is_public || source ci3/source_cache_bucket "\$(cache_bucket)"
+  cache_is_public || source $ci3_dir/source_cache_bucket "\$(cache_bucket)"
   ci_log_id=\$CI_LOG_ID
   log_ci_run \$ci_log_id
 
