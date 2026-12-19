@@ -52,8 +52,8 @@ SSM_RUN_AS=ubuntu ssm_send_command "$iid" "export HOME=/home/ubuntu CRS_FORMAT=u
 
 # Pull devbox onto host, and build into docker-in-docker volume.
 ssm_send_command "$iid" "
-  docker run --privileged --rm -v bootstrap_ci_local_docker:/var/lib/docker aztecprotocol/devbox:3.2 bash -c \"
-    docker pull aztecprotocol/build:3.2
+  docker run --privileged --rm -v bootstrap_ci_local_docker:/var/lib/docker $(printf %q "$DEVBOX_IMAGE") bash -c \"
+    docker pull $(printf %q "$BUILD_IMAGE")
   \"
 "
 

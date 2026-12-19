@@ -419,7 +419,7 @@ start_build() {
     --shm-size=2g \
     --ulimit nofile=1048576:1048576 \
     $pass_env_args \
-    aztecprotocol/devbox:3.2 bash -c $(printf '%q' "$container_script")
+    $(printf %q "$DEVBOX_IMAGE") bash -c $(printf '%q' "$container_script")
 }
 
 # Run the build in the background, and handle spot termination notices.
