@@ -16,6 +16,10 @@ lease=${CI3_LEASE_SECONDS:-300}
 renew=${CI3_LEASE_RENEW:-60}
 export AWS_DEFAULT_REGION=us-east-2
 
+# The launcher ends this with SIGTERM. A sleep left running would hold the launcher's output open until it ended.
+nap=
+trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+
 while kill -0 "$owner" 2>/dev/null; do
   iid=$(tr -d '[:space:]' 2>/dev/null <"$state_dir/iid")
   if [ -z "$iid" ]; then
@@ -27,5 +31,7 @@ while kill -0 "$owner" 2>/dev/null; do
   if ! aws ec2 create-tags --resources "$iid" --tags "Key=LeaseUntil,Value=$lease_until" >/dev/null 2>&1; then
     echo "aws_instance_lease: could not renew the lease of $iid." >&2
   fi
-  sleep "$renew"
+  sleep "$renew" &
+  nap=$!
+  wait "$nap"
 done

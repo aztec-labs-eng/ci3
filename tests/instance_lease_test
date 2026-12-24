@@ -161,6 +161,24 @@ else
 fi
 kill "$(cat "$tmp/r2/owner")" 2>/dev/null || true
 
+# The launcher ends the renewer with SIGTERM, and whatever reads the launcher's output waits for every process that
+# holds the pipe: here cat, for the subshell and the renewer's children.
+mkdir -p "$tmp/r3" && echo i-3 >"$tmp/r3/iid"
+started=$(now)
+(
+  CASE="$tmp/r3" PATH="$tmp/rbin:$PATH" CI3_LEASE_RENEW=8 \
+    "$script_dir/internal/aws_instance_lease" "$tmp/r3" $((started + 3600)) $$ &
+  sleep 1
+  kill $!
+) | cat
+if [ ! -s "$tmp/r3/leases" ]; then
+  fail "the renewer to be killed never set a lease"
+elif [ $(($(now) - started)) -lt 5 ]; then
+  pass "killed between renewals, leaves no sleep holding its output open"
+else
+  fail "killed between renewals, held its output open for $(($(now) - started))s"
+fi
+
 # --- The launch template ---
 #
 # aws_request_instance against a stub aws that records the launch template data.
